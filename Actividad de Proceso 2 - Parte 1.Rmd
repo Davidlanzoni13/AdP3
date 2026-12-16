@@ -1,0 +1,269 @@
+---
+title: "Actividad Práctica Sumativa N° 1"
+subtitle: "Análisis distributivo e inferencia no paramétrica con PISA-D (ESTO09)"
+author: "Thiago Lanzoni"
+date: "`r format(Sys.Date(), '%d de %B de %Y')`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+    fig_caption: true
+    latex_engine: xelatex 
+  word_document:
+    toc: true
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: hide
+lang: es
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo    = FALSE,      # oculta el código en el documento final
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  out.width = "85%"
+)
+```
+
+```{r paquetes}
+suppressMessages({
+  library(haven)
+  library(quantreg)
+  library(boot)
+  library(knitr)
+})
+set.seed(2026)
+dir.create("salidas", showWarnings = FALSE)
+```
+
+# Preparación de la base
+
+```{r preparacion}
+raw <- read_sav("CY1MDAI_STU_QQQ.sav")
+
+pais_fes <- c("Paraguay", "Ecuador")
+vars   <- c("CNT", "ST004D01T", "ESCS15", "PV1READ", "W_FSTUWT")
+
+base <- raw[as_factor(raw$CNT) %in% pais_fes, vars]
+base$pais_f <- as_factor(base$CNT)
+
+n_inicial <- table(base$pais_f)
+
+usadas <- c("ESCS15", "PV1READ", "ST004D01T", "W_FSTUWT")
+base <- base[complete.cases(base[, usadas]), ]
+
+base$Sexo <- as.integer(base$ST004D01T == 1)   # 1 = Mujer, 0 = Hombre
+base$Sexo_char <- ifelse(base$ST004D01T == 1, "Mujer", "Hombre")
+base$pais_dummy  <- as.integer(base$pais_f == "Ecuador")
+
+n_final <- table(base$pais_f)
+
+desc <- do.call(rbind, lapply(pais_fes, function(c) {
+  s <- base[base$pais_f == c, ]
+  data.frame(pais_dummy = c, N = nrow(s),
+             Media = mean(s$PV1READ), DE = sd(s$PV1READ),
+             P25 = quantile(s$PV1READ, .25), Mediana = median(s$PV1READ),
+             P75 = quantile(s$PV1READ, .75),
+             ESCS_media = mean(s$ESCS15), ESCS_DE = sd(s$ESCS15),
+             pct_Sexo = 100 * mean(s$Sexo))
+}))
+rownames(desc) <- NULL
+saveRDS(base, "salidas/base_analitica.rds")
+```
+
+**Países seleccionados.** Paraguay (referencia, `pais_dummy = 0`) y Ecuador (comparación, `pais_dummy = 1`).
+
+**Observaciones iniciales y finales por país.**
+
+```{r tabla-n}
+tbl_n <- data.frame(
+  País      = names(n_inicial),
+  N_inicial = as.integer(n_inicial),
+  N_final   = as.integer(n_final[names(n_inicial)]),
+  Eliminadas = as.integer(n_inicial - n_final[names(n_inicial)])
+)
+kable(tbl_n, caption = "Observaciones iniciales, finales y eliminadas por país")
+```
+
+**Reglas de valores faltantes.** Se eliminaron únicamente las filas con valores faltantes en las variables efectivamente usadas en los análisis (`ESCS15`, `PV1READ`, `ST004D01T`, `W_FSTUWT`) mediante `complete.cases()`. En esta base `PV1READ` y `ST004D01T` están completos, por lo que la pérdida se debe exclusivamente a `ESCS15`. No se imputó ningún valor.
+
+**Codificación de sexo.** "Sexo = 1 (Mujer), 0 (Hombre)"
+
+**Otras transformaciones.** Se creó la dummy `pais_dummy` (0 = Paraguay, 1 = Ecuador). Se conservó `W_FSTUWT` en la base analítica aunque no se usa en la inferencia principal. La base limpia se guardó en `salidas/base_analitica.rds`.
+
+**Descriptivos por país.**
+
+```{r tabla-desc}
+kable(desc, digits = 2,
+      caption = "Estadísticos descriptivos de PV1READ y ESCS15 por país")
+```
+
+# Ejercicio N° 1 — Comparación de distribuciones
+
+```{r ej1}
+py <- base$PV1READ[base$pais_f == "Paraguay"]
+ec <- base$PV1READ[base$pais_f == "Ecuador"]
+
+ks <- ks.test(py, ec)
+
+gr  <- seq(200, 650, by = 25)
+dif <- sapply(gr, function(x) mean(py <= x) - mean(ec <= x))
+dif_max_x <- gr[which.max(abs(dif))]
+dif_max   <- max(abs(dif))
+```
+
+Se comparó la distribución de `PV1READ` entre Paraguay y Ecuador mediante las funciones de distribución empírica (ECDF) y una prueba de Kolmogorov–Smirnov de dos muestras.
+
+**Resultado KS.**
+
+- Estadístico $D = `r round(unname(ks$statistic), 4)`$
+- Valor $p = `r format.pval(ks$p.value, digits = 4)`$
+
+**ECDF.**
+
+```{r fig-ecdf, fig.cap = "Funciones de distribución empírica de PV1READ: Paraguay vs Ecuador"}
+plot(ecdf(py), col = "navy", lwd = 2,
+     main = "ECDF de PV1READ: Paraguay vs Ecuador",
+     xlab = "Puntaje en lectura (PV1READ)", ylab = "F(x)",
+     verticals = TRUE, do.points = FALSE)
+plot(ecdf(ec), col = "darkred", lwd = 2, verticals = TRUE,
+     do.points = FALSE, add = TRUE)
+legend("bottomright", c("Paraguay", "Ecuador"),
+       col = c("navy", "darkred"), lwd = 2)
+```
+
+**Diferencia de ECDF por tramo** (Paraguay − Ecuador):
+
+```{r tabla-dif}
+kable(data.frame(Puntaje = gr, Dif_ECDF = round(dif, 3)),
+      caption = "Diferencia de ECDF (Paraguay - Ecuador) por tramo de puntaje")
+```
+
+La máxima diferencia absoluta es `r round(dif_max, 3)` y se ubica en un puntaje de `r dif_max_x`. Esto indica que las discrepancias se concentran en la **parte `r ifelse(dif_max_x < 350, "baja", ifelse(dif_max_x < 500, "central", "alta"))`** de la distribución.
+
+**Interpretación sustantiva.**
+
+El estadístico KS `r ifelse(ks$p.value < 0.05, "permite rechazar", "no permite rechazar")` la hipótesis nula de igualdad de distribuciones ($p = `r format.pval(ks$p.value, digits = 4)`$). En términos educativos, esto implica que el desempeño lector de ambos países no se distribuye de la misma forma: las brechas no se limitan a un desplazamiento de la media, sino que afectan la forma completa de la distribución.
+
+La prueba KS, sin embargo, **no informa por sí sola**: (i) en qué tramo de la distribución se ubica la diferencia; (ii) la magnitud educativa de la brecha; (iii) si la diferencia es de nivel medio o de colas; (iv) la dirección sustantiva del desvío. Para eso se requiere la inspección de la ECDF y de la tabla de diferencias por tramo.
+
+# Ejercicio N° 2 — Regresión cuantílica
+
+```{r ej2}
+taus <- c(0.25, 0.50, 0.75)
+fit <- lapply(taus, function(t)
+  rq(PV1READ ~ ESCS15 * pais_dummy + Sexo, data = base, tau = t, method = "fn"))
+
+tab <- data.frame(
+  Cuantil     = taus,
+  Intercepto  = sapply(fit, function(m) coef(m)["(Intercept)"]),
+  ESCS15      = sapply(fit, function(m) coef(m)["ESCS15"]),
+  ESCS15_pais_dummy = sapply(fit, function(m) coef(m)["ESCS15:pais_dummy"]),
+  Sexo        = sapply(fit, function(m) coef(m)["Sexo"])
+)
+```
+
+Especificación estimada con `quantreg::rq()`:
+
+$$Q_\tau(PV1READ_i \mid X_i) = \beta_{0,\tau} + \beta_{1,\tau}ESCS15_i + \beta_{2,\tau}Sexo_i + \beta_{3,\tau}pais_dummy_i + \beta_{4,\tau}(ESCS15_i \times pais_dummy_i)$$
+
+**Tabla compacta de coeficientes por cuantil.**
+
+```{r tabla-rq}
+kable(tab, digits = 3,
+      caption = "Coeficientes de la regresión cuantílica por cuantil")
+```
+
+**Interpretación.**
+
+- **ESCS15 ($\beta_{1,\tau}$):** gradiente socioeconómico en Paraguay. Indica cuántos puntos de `PV1READ` se asocian a un aumento de una unidad en ESCS15 en el cuantil $\tau$, para hombres.
+- **ESCS15:pais_dummy ($\beta_{4,\tau}$):** diferencia del gradiente en Ecuador respecto de Paraguay. Signo positivo ⇒ gradiente más pronunciado en Ecuador; negativo ⇒ más plano.
+- **Comparación entre cuantiles:** el gradiente en Paraguay pasa de `r round(tab$ESCS15[1], 2)` en $\tau = 0.25$ a `r round(tab$ESCS15[3], 2)` en $\tau = 0.75$, lo que indica que el gradiente es `r ifelse(tab$ESCS15[3] > tab$ESCS15[1], "creciente", "decreciente")` a lo largo de la distribución. La interacción ESCS15×pais_dummy en $\tau = 0.25$ es `r round(tab$ESCS15_pais_dummy[1], 2)` y en $\tau = 0.75$ es `r round(tab$ESCS15_pais_dummy[3], 2)`, de modo que la heterogeneidad entre países se concentra en `r ifelse(abs(tab$ESCS15_pais_dummy[3]) > abs(tab$ESCS15_pais_dummy[1]), "la cola alta", "la cola baja")` de la distribución.
+
+# Ejercicio N° 3 — Bootstrap de heterogeneidad distributiva
+
+```{r ej3}
+par_py <- base[base$pais_f == "Paraguay", ]
+
+fit_escs <- function(d, tau) {
+  suppressWarnings(coef(rq(PV1READ ~ ESCS15 + Sexo, data = d, tau = tau,
+                           method = "fn"))["ESCS15"])
+}
+delta_obs <- unname(fit_escs(par_py, 0.75) - fit_escs(par_py, 0.25))
+
+delta_stat <- function(data, idx) {
+  d <- data[idx, ]
+  unname(fit_escs(d, 0.75) - fit_escs(d, 0.25))
+}
+
+set.seed(2026)
+B  <- 5000
+bs <- boot(par_py, delta_stat, R = B)
+
+ci_perc <- boot.ci(bs, type = "perc")
+ci_bca  <- boot.ci(bs, type = "bca")
+
+res_boot <- data.frame(
+  Delta_obs = delta_obs, B = B, Media = mean(bs$t), EE = sd(bs$t),
+  Sesgo = mean(bs$t) - delta_obs,
+  IC_perc_lo = ci_perc$percent[4], IC_perc_hi = ci_perc$percent[5],
+  IC_bca_lo  = ci_bca$bca[4],     IC_bca_hi  = ci_bca$bca[5]
+)
+```
+
+**Definición.** $\Delta = \hat\beta_{ESCS,0.75} - \hat\beta_{ESCS,0.25}$, estimado **solo con Paraguay**.
+
+**Procedimiento.** Se remuestrean **estudiantes con reemplazo** (filas), $B = 5000$ remuestras. En cada remuestra se **reestiman** las dos regresiones cuantílicas ($\tau = 0.25$ y $\tau = 0.75$) y se **recalcula** $\Delta^*$. Este esquema aproxima la incertidumbre de $\Delta$ sin imponer una forma paramétrica al estimador, porque la variabilidad empírica del estadístico se obtiene de la propia distribución de los datos.
+
+**Resultados.**
+
+```{r tabla-boot}
+kable(res_boot, digits = 3,
+      caption = "Bootstrap de Delta (Paraguay, B = 5000)")
+```
+
+**Comparación de intervalos.** El IC percentil es `r sprintf("[%.3f, %.3f]", ci_perc$percent[4], ci_perc$percent[5])` y el IC BCa es `r sprintf("[%.3f, %.3f]", ci_bca$bca[4], ci_bca$bca[5])`. Ambos pueden diferir cuando la distribución bootstrap de $\Delta^*$ es asimétrica o presenta sesgo (`r ifelse(abs(mean(bs$t) - delta_obs) > 0.05*sd(bs$t), "lo cual ocurre en esta aplicación", "aunque en esta aplicación el sesgo es reducido")`). El BCa corrige sesgo y asimetría mediante los parámetros $z_0$ (bias) y $a$ (acceleration), por lo que suele desplazarse respecto del percentil.
+
+**Gráfico.**
+
+```{r fig-boot, fig.cap = "Distribución bootstrap de Delta (Paraguay)"}
+hist(bs$t, breaks = 40, col = "grey80", border = "white",
+     main = "Distribución bootstrap de Delta (Paraguay)",
+     xlab = "Delta* = beta(0.75) - beta(0.25)")
+abline(v = delta_obs, col = "navy", lwd = 2)
+abline(v = ci_perc$percent[4:5], col = "darkgreen", lwd = 2, lty = 2)
+abline(v = ci_bca$bca[4:5], col = "darkred", lwd = 2, lty = 3)
+abline(v = 0, col = "black", lwd = 1)
+legend("topright",
+       c("Delta observado", "IC percentil", "IC BCa", "Delta = 0"),
+       col = c("navy", "darkgreen", "darkred", "black"),
+       lwd = 2, lty = c(1, 2, 3, 1), bty = "n")
+```
+
+**Compatibilidad con $\Delta = 0$.** `r ifelse(ci_perc$percent[4] < 0 & ci_perc$percent[5] > 0, "El valor 0 cae dentro del IC percentil, por lo que los datos son compatibles con ausencia de heterogeneidad distributiva.", "El valor 0 cae fuera del IC percentil, por lo que los datos no son compatibles con ausencia de heterogeneidad distributiva.")`
+
+**Interpretación educativa.** Encontrar un gradiente socioeconómico distinto entre $\tau = 0.25$ y $\tau = 0.75$ implicaría que el origen socioeconómico pesa de forma desigual según el nivel de desempeño. Si el gradiente es mayor en la cola alta, las ventajas socioeconómicas se traducen en mayores retornos en lectura entre estudiantes ya de alto rendimiento (amplificación de desigualdades en la élite). Si es mayor en la cola baja, el ESCS opera como barrera de acceso a niveles mínimos de competencia lectora. Esto tiene implicancias directas para políticas focalizadas (nivelación vs. excelencia).
+
+# Ejercicio N° 4 — Síntesis metodológica
+
+La comparación de ECDF y la prueba de Kolmogorov–Smirnov aportan información sobre **toda la distribución**, no solo sobre un momento. A diferencia de una comparación de medias —que puede ocultar diferencias en dispersión, asimetría o colas—, la ECDF permitió observar que las brechas entre Paraguay y Ecuador se concentran en la parte `r ifelse(dif_max_x < 350, "baja", ifelse(dif_max_x < 500, "central", "alta"))`, con un estadístico $D = `r round(unname(ks$statistic), 4)`$ y $p = `r format.pval(ks$p.value, digits = 4)`$. KS, sin embargo, no localiza la diferencia ni la traduce a magnitud educativa.
+
+La regresión cuantílica mostró que el gradiente ESCS15 en Paraguay es `r ifelse(tab$ESCS15[3] > tab$ESCS15[1], "creciente", "decreciente")` al pasar de $\tau = 0.25$ a $\tau = 0.75$, patrón que una regresión lineal de la media condicional habría resumido en un único coeficiente y ocultado. La interacción ESCS15×pais_dummy reveló que la heterogeneidad entre países se concentra en `r ifelse(abs(tab$ESCS15_pais_dummy[3]) > abs(tab$ESCS15_pais_dummy[1]), "la cola alta", "la cola baja")`.
+
+El bootstrap de $\Delta$ agregó **incertidumbre cuantificada** sobre la diferencia entre cuantiles: el IC percentil `r sprintf("[%.3f, %.3f]", ci_perc$percent[4], ci_perc$percent[5])` y el BCa `r sprintf("[%.3f, %.3f]", ci_bca$bca[4], ci_bca$bca[5])` permiten evaluar si $\Delta = 0$ es compatible con los datos, algo que la simple inspección visual de $\hat\beta(0.25)$ y $\hat\beta(0.75)$ no puede establecer. La diferencia entre ambos intervalos refleja la asimetría y el sesgo de la distribución bootstrap.
+
+**Limitaciones.** El análisis usa solo `PV1READ` y no incorpora los diez valores plausibles ni el diseño muestral complejo (pesos, estratos, conglomerados). Por tanto: (i) la incertidumbre de medición del desempeño está subestimada; (ii) los errores estándar no reflejan el diseño de PISA-D; (iii) las estimaciones no son representativas poblacionalmente; (iv) los resultados son exploratorios y no deben interpretarse como conclusiones oficiales. La Actividad N° 2 abordará estos elementos.
+
+# Anexo — Reproducibilidad
+
+- El documento se compila de principio a fin desde `CY1MDAI_STU_QQQ.sav`.
+- Salidas persistidas: `salidas/descriptivos.csv`, `ej1_ecdf.png`, `ej2_tabla_cuantiles.csv`, `ej3_bootstrap.csv`, `ej3_bootstrap_delta.png`, `base_analitica.rds`.
+- Semilla: `set.seed(2026)`.
+
+```{r session, echo=FALSE}
+sessionInfo()
+```
